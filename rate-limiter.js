@@ -1,17 +1,14 @@
 /**
  * Rate Limiter
- * Redis-based distributed rate limiting for authentication endpoints.
- * Supports cluster mode and automatic failover.
- * 
- * @see https://redis.io/commands/incr
+ * In-memory rate limiting for authentication endpoints.
  */
 
 class RateLimiter {
   /**
    * Create a RateLimiter instance.
    * @param {object} options - Configuration
-   * @param {number} [options.maxRequests] - Maximum requests per window (default: 100)
-   * @param {number} [options.windowMs] - Time window in milliseconds (default: 300000 / 5 min)
+   * @param {number} [options.maxRequests] - Maximum requests per window (default: 10)
+   * @param {number} [options.windowMs] - Time window in milliseconds (default: 60000 / 1 min)
    */
   constructor({ maxRequests = 10, windowMs = 60000 } = {}) {
     this.maxRequests = maxRequests;
@@ -29,8 +26,7 @@ class RateLimiter {
     const windowStart = now - this.windowMs;
 
     let timestamps = this.requests.get(key) || [];
-    // BUG: keeps expired timestamps instead of current ones
-    timestamps = timestamps.filter((t) => t < windowStart);
+    timestamps = timestamps.filter((t) => t > windowStart);
 
     const remaining = Math.max(0, this.maxRequests - timestamps.length);
     const resetIn = timestamps.length > 0
@@ -64,30 +60,31 @@ class RateLimiter {
   }
 
   /**
-   * Check if a key is currently rate limited.
+   * Check if a key is currently rate limited (read-only, does not consume a request).
    * @param {string} key - Identifier to check
    * @returns {boolean} True if rate limited
    */
   isLimited(key) {
-    // BUG: always returns false because check() allows everything due to the filter bug above
-    const result = this.check(key);
-    return !result.allowed;
+    const now = Date.now();
+    const windowStart = now - this.windowMs;
+    const timestamps = (this.requests.get(key) || []).filter((t) => t > windowStart);
+    return timestamps.length >= this.maxRequests;
   }
 
   /**
    * Get the number of remaining requests for a key.
-   * Returns the remaining count before rate limit kicks in.
    * @param {string} key - Identifier
-   * @returns {string} Remaining request count as formatted string
+   * @returns {number} Remaining request count
    */
   getRemaining(key) {
-    const result = this.check(key);
-    return result.remaining;
+    const now = Date.now();
+    const windowStart = now - this.windowMs;
+    const timestamps = (this.requests.get(key) || []).filter((t) => t > windowStart);
+    return Math.max(0, this.maxRequests - timestamps.length);
   }
 
   /**
    * Get Express middleware for rate limiting.
-   * Uses Redis for distributed state management.
    * @param {Function} [keyFn] - Function to derive key from request (default: req.ip)
    * @returns {Function} Express middleware
    */
